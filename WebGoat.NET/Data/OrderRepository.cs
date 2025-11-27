@@ -1,5 +1,6 @@
 ﻿using WebGoatCore.Models;
 using Microsoft.EntityFrameworkCore;
+using System.Data.Common;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -10,6 +11,13 @@ namespace WebGoatCore.Data
 {
     public class OrderRepository
     {
+        private DbParameter CreateParameter(DbCommand command, string name, object value)
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = name;
+            parameter.Value = value ?? DBNull.Value;
+            return parameter;
+        }
         private readonly NorthwindContext _context;
         private readonly CustomerRepository _customerRepository;
 
@@ -34,55 +42,79 @@ namespace WebGoatCore.Data
             // _context.SaveChanges();
             // return order.OrderId;
 
-            string shippedDate = order.ShippedDate.HasValue ? "'" + string.Format("yyyy-MM-dd", order.ShippedDate.Value) + "'" : "NULL";
-            var sql = "INSERT INTO Orders (" +
+            // Parameterized SQL for order insert
+            var orderInsertSql = "INSERT INTO Orders (" +
                 "CustomerId, EmployeeId, OrderDate, RequiredDate, ShippedDate, ShipVia, Freight, ShipName, ShipAddress, " +
                 "ShipCity, ShipRegion, ShipPostalCode, ShipCountry" +
                 ") VALUES (" +
-                $"'{order.CustomerId}','{order.EmployeeId}','{order.OrderDate:yyyy-MM-dd}','{order.RequiredDate:yyyy-MM-dd}'," +
-                $"{shippedDate},'{order.ShipVia}','{order.Freight}','{order.ShipName}','{order.ShipAddress}'," +
-                $"'{order.ShipCity}','{order.ShipRegion}','{order.ShipPostalCode}','{order.ShipCountry}')";
-            sql += ";\nSELECT OrderID FROM Orders ORDER BY OrderID DESC LIMIT 1;";
+                "@CustomerId, @EmployeeId, @OrderDate, @RequiredDate, @ShippedDate, @ShipVia, @Freight, @ShipName, @ShipAddress, " +
+                "@ShipCity, @ShipRegion, @ShipPostalCode, @ShipCountry);" +
+                "SELECT last_insert_rowid();";
 
             using (var command = _context.Database.GetDbConnection().CreateCommand())
             {
-                command.CommandText = sql;
+                command.CommandText = orderInsertSql;
+                command.Parameters.Add(CreateParameter(command, "@CustomerId", order.CustomerId));
+                command.Parameters.Add(CreateParameter(command, "@EmployeeId", order.EmployeeId));
+                command.Parameters.Add(CreateParameter(command, "@OrderDate", order.OrderDate.ToString("yyyy-MM-dd")));
+                command.Parameters.Add(CreateParameter(command, "@RequiredDate", order.RequiredDate.ToString("yyyy-MM-dd")));
+                command.Parameters.Add(CreateParameter(command, "@ShippedDate", 
+                    order.ShippedDate.HasValue ? order.ShippedDate.Value.ToString("yyyy-MM-dd") : (object)DBNull.Value));
+                command.Parameters.Add(CreateParameter(command, "@ShipVia", order.ShipVia));
+                command.Parameters.Add(CreateParameter(command, "@Freight", order.Freight));
+                command.Parameters.Add(CreateParameter(command, "@ShipName", order.ShipName));
+                command.Parameters.Add(CreateParameter(command, "@ShipAddress", order.ShipAddress));
+                command.Parameters.Add(CreateParameter(command, "@ShipCity", order.ShipCity));
+                command.Parameters.Add(CreateParameter(command, "@ShipRegion", order.ShipRegion));
+                command.Parameters.Add(CreateParameter(command, "@ShipPostalCode", order.ShipPostalCode));
+                command.Parameters.Add(CreateParameter(command, "@ShipCountry", order.ShipCountry));
                 _context.Database.OpenConnection();
-
                 using var dataReader = command.ExecuteReader();
                 dataReader.Read();
                 order.OrderId = Convert.ToInt32(dataReader[0]);
             }
 
-            sql = ";\nINSERT INTO OrderDetails (" +
-                "OrderId, ProductId, UnitPrice, Quantity, Discount" +
-                ") VALUES ";
-            foreach (var (orderDetails, i) in order.OrderDetails.WithIndex())
+            // Parameterized inserts for OrderDetails
+            foreach (var orderDetails in order.OrderDetails)
             {
                 orderDetails.OrderId = order.OrderId;
-                sql += (i > 0 ? "," : "") +
-                    $"('{orderDetails.OrderId}','{orderDetails.ProductId}','{orderDetails.UnitPrice}','{orderDetails.Quantity}'," +
-                    $"'{orderDetails.Discount}')";
+                var detailInsertSql = "INSERT INTO OrderDetails (" +
+                    "OrderId, ProductId, UnitPrice, Quantity, Discount" +
+                    ") VALUES (@OrderId, @ProductId, @UnitPrice, @Quantity, @Discount);";
+                using (var detailCommand = _context.Database.GetDbConnection().CreateCommand())
+                {
+                    detailCommand.CommandText = detailInsertSql;
+                    detailCommand.Parameters.Add(CreateParameter(detailCommand, "@OrderId", orderDetails.OrderId));
+                    detailCommand.Parameters.Add(CreateParameter(detailCommand, "@ProductId", orderDetails.ProductId));
+                    detailCommand.Parameters.Add(CreateParameter(detailCommand, "@UnitPrice", orderDetails.UnitPrice));
+                    detailCommand.Parameters.Add(CreateParameter(detailCommand, "@Quantity", orderDetails.Quantity));
+                    detailCommand.Parameters.Add(CreateParameter(detailCommand, "@Discount", orderDetails.Discount));
+                    _context.Database.OpenConnection();
+                    detailCommand.ExecuteNonQuery();
+                }
             }
 
+            // Parameterized insert for Shipments (if any)
             if (order.Shipment != null)
             {
                 var shipment = order.Shipment;
                 shipment.OrderId = order.OrderId;
-                sql += ";\nINSERT INTO Shipments (" +
+                var shipmentInsertSql = "INSERT INTO Shipments (" +
                     "OrderId, ShipperId, ShipmentDate, TrackingNumber" +
-                    ") VALUES (" +
-                    $"'{shipment.OrderId}','{shipment.ShipperId}','{shipment.ShipmentDate:yyyy-MM-dd}','{shipment.TrackingNumber}')";
-            }
+                    ") VALUES (@OrderId, @ShipperId, @ShipmentDate, @TrackingNumber);";
+                using (var shipmentCommand = _context.Database.GetDbConnection().CreateCommand())
+                {
+                    shipmentCommand.CommandText = shipmentInsertSql;
+                   shipmentCommand.Parameters.Add(CreateParameter(shipmentCommand, "@OrderId", shipment.OrderId));
+                   shipmentCommand.Parameters.Add(CreateParameter(shipmentCommand, "@ShipperId", shipment.ShipperId));
+                   shipmentCommand.Parameters.Add(CreateParameter(shipmentCommand, "@ShipmentDate", shipment.ShipmentDate.ToString("yyyy-MM-dd")));
+                   shipmentCommand.Parameters.Add(CreateParameter(shipmentCommand, "@TrackingNumber", shipment.TrackingNumber));
+                   _context.Database.OpenConnection();
+                   shipmentCommand.ExecuteNonQuery();
+               }
+           }
 
-            using (var command = _context.Database.GetDbConnection().CreateCommand())
-            {
-                command.CommandText = sql;
-                _context.Database.OpenConnection();
-                command.ExecuteNonQuery();
-            }
-
-            return order.OrderId;
+           return order.OrderId;
         }
 
         public void CreateOrderPayment(int orderId, decimal amountPaid, string creditCardNumber, DateTime expirationDate, string approvalCode)
